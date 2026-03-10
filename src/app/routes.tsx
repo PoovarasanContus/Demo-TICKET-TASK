@@ -38,4 +38,8 @@ export const router = createBrowserRouter([
       { path: ":id", element: <Tickets /> },
     ],
   },
-]);
+],
+  {
+    basename: "/demo",
+  }
+);
