@@ -1,6 +1,9 @@
+import { useCallback, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { TicketCheck, TicketX, ThumbsUp, TrendingUp, TrendingDown } from "lucide-react";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Skeleton } from "./ui/skeleton";
 import {
   ChartConfig,
   ChartContainer,
@@ -21,6 +24,73 @@ import {
 } from "recharts";
 import { MockDataChart } from "../mock";
 
+const DASHBOARD_METRICS_URL = "https://mock-api.contus.us/zohodesk/dashboard";
+const RECENT_TICKETS_URL = "https://mock-api.contus.us/zohodesk/zoho/tickets/recent";
+
+interface DashboardStats {
+  openTickets: number;
+  closedTickets: number;
+  customerSatisfaction: number;
+  avgResponseTime: string;
+}
+
+interface DashboardTicket {
+  id: string;
+  ticketNumber: string;
+  customer: string;
+  subject: string;
+  status: string;
+  priority: "low" | "medium" | "high" | "urgent";
+  time: string;
+}
+
+interface RecentTicketApiItem {
+  id: string;
+  ticketNumber: string;
+  subject: string;
+  priority: string;
+  status: string;
+  createdTime: string;
+  contactId: string;
+}
+
+const DEFAULT_STATS: DashboardStats = {
+  openTickets: 0,
+  closedTickets: 0,
+  customerSatisfaction: 0,
+  avgResponseTime: "0.00 hrs",
+};
+
+function getRelativeTime(dateString: string) {
+  const createdAt = new Date(dateString).getTime();
+  if (Number.isNaN(createdAt)) {
+    return "just now";
+  }
+
+  const diffMs = Date.now() - createdAt;
+  const diffMinutes = Math.max(1, Math.floor(diffMs / 60000));
+
+  if (diffMinutes < 60) {
+    return `${diffMinutes} min ago`;
+  }
+
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) {
+    return `${diffHours} hr${diffHours > 1 ? "s" : ""} ago`;
+  }
+
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
+}
+
+function normalizePriority(priority: string): "low" | "medium" | "high" | "urgent" {
+  const normalized = priority.toLowerCase();
+  if (normalized === "urgent") return "urgent";
+  if (normalized === "high") return "high";
+  if (normalized === "medium") return "medium";
+  return "low";
+}
+
 const { agent, kpi } = MockDataChart;
 
 const weeklySummary = MockDataChart.weeklyPerformanceChart.reduce(
@@ -31,21 +101,6 @@ const weeklySummary = MockDataChart.weeklyPerformanceChart.reduce(
   },
   { created: 0, resolved: 0 },
 );
-
-const stats = {
-  openTickets: kpi.pendingTickets + kpi.reopenedTickets,
-  closedTickets: kpi.resolvedTickets,
-  customerSatisfactionPercent: Number(((kpi.customerSatisfaction / 5) * 100).toFixed(1)),
-  avgResponseTime: `${kpi.firstResponseTimeMinutes} min`,
-};
-
-const recentTickets = [
-  { id: "T-1234", customer: "Sarah Johnson", subject: "Login Issue", status: "open", priority: "high", time: "5 min ago" },
-  { id: "T-1233", customer: "Mike Chen", subject: "Payment Failed", status: "open", priority: "urgent", time: "12 min ago" },
-  { id: "T-1232", customer: "Emma Wilson", subject: "Feature Request", status: "open", priority: "low", time: "1 hr ago" },
-  { id: "T-1231", customer: "David Brown", subject: "Bug Report", status: "closed", priority: "medium", time: "2 hrs ago" },
-  { id: "T-1230", customer: "Lisa Anderson", subject: "Account Question", status: "closed", priority: "low", time: "3 hrs ago" },
-];
 
 const weeklyPerformanceConfig = {
   ticketsResolved: {
@@ -96,6 +151,92 @@ const ticketStatusChartData = MockDataChart.ticketStatusChart.map((item) => ({
 }));
 
 export function Dashboard() {
+  const [stats, setStats] = useState<DashboardStats>(DEFAULT_STATS);
+  const [recentTickets, setRecentTickets] = useState<DashboardTicket[]>([]);
+  const [isStatsLoading, setIsStatsLoading] = useState(true);
+  const [isTicketsLoading, setIsTicketsLoading] = useState(true);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
+
+  const fetchWithTimeout = async (url: string, timeoutMs = 12000) => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      return await fetch(url, { signal: controller.signal });
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const fetchDashboardData = useCallback(async () => {
+    setIsStatsLoading(true);
+    setIsTicketsLoading(true);
+    setMetricsError(null);
+    setTicketsError(null);
+
+    const loadMetrics = async () => {
+      try {
+        const response = await fetchWithTimeout(DASHBOARD_METRICS_URL);
+        if (!response.ok) {
+          setMetricsError(`Metrics API failed (${response.status})`);
+          return;
+        }
+
+        const metricsJson = await response.json();
+        const metricsData = metricsJson.data ?? metricsJson;
+
+        setStats({
+          openTickets: Number(metricsData.open_tickets ?? 0),
+          closedTickets: Number(metricsData.closed_tickets ?? 0),
+          customerSatisfaction: Number(metricsData.csat_score ?? 0),
+          avgResponseTime: `${Number(metricsData.avg_response_time ?? 0).toFixed(2)} hrs`,
+        });
+      } catch (error) {
+        console.error(error);
+        setMetricsError("Metrics API is unreachable");
+      } finally {
+        setIsStatsLoading(false);
+      }
+    };
+
+    const loadTickets = async () => {
+      try {
+        const response = await fetchWithTimeout(RECENT_TICKETS_URL);
+        if (!response.ok) {
+          setTicketsError(`Recent Tickets API failed (${response.status})`);
+          return;
+        }
+
+        const ticketsJson = await response.json();
+        const mappedTickets: DashboardTicket[] = Array.isArray(ticketsJson.data)
+          ? (ticketsJson.data as RecentTicketApiItem[]).map((ticket) => ({
+            id: ticket.id,
+            ticketNumber: ticket.ticketNumber,
+            customer: `Contact ${ticket.contactId}`,
+            subject: ticket.subject,
+            status: ticket.status,
+            priority: normalizePriority(ticket.priority),
+            time: getRelativeTime(ticket.createdTime),
+          }))
+          : [];
+
+        setRecentTickets(mappedTickets);
+      } catch (error) {
+        console.error(error);
+        setTicketsError("Recent Tickets API is unreachable");
+      } finally {
+        setIsTicketsLoading(false);
+      }
+    };
+
+    await Promise.allSettled([loadMetrics(), loadTickets()]);
+  }, []);
+
+  useEffect(() => {
+    fetchDashboardData();
+  }, [fetchDashboardData]);
+
   return (
     <div className="p-8">
       <div className="mb-8">
@@ -106,6 +247,23 @@ export function Dashboard() {
         </p>
       </div>
 
+      {(metricsError || ticketsError) && (
+        <div className="mb-6 rounded-md border border-red-200 bg-red-50 p-3">
+          <p className="text-sm text-red-700">
+            {[metricsError, ticketsError].filter(Boolean).join(" • ")}
+          </p>
+          <Button
+            className="mt-3"
+            size="sm"
+            variant="outline"
+            onClick={fetchDashboardData}
+            disabled={isStatsLoading || isTicketsLoading}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
         <Card>
@@ -114,11 +272,15 @@ export function Dashboard() {
             <TicketCheck className="w-5 h-5 text-orange-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-gray-900">{stats.openTickets}</div>
+            {isStatsLoading ? (
+              <Skeleton className="h-9 w-20" />
+            ) : (
+              <div className="text-3xl font-bold text-gray-900">{stats.openTickets}</div>
+            )}
             <div className="flex items-center gap-1 mt-2 text-sm">
               <TrendingUp className="w-4 h-4 text-green-600" />
-              <span className="text-green-600 font-medium">{kpi.pendingTickets} pending</span>
-              <span className="text-gray-500">+ {kpi.reopenedTickets} reopened</span>
+              <span className="text-green-600 font-medium">Live</span>
+              <span className="text-gray-500">from API</span>
             </div>
           </CardContent>
         </Card>
@@ -129,11 +291,15 @@ export function Dashboard() {
             <TicketX className="w-5 h-5 text-green-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-gray-900">{stats.closedTickets}</div>
+            {isStatsLoading ? (
+              <Skeleton className="h-9 w-20" />
+            ) : (
+              <div className="text-3xl font-bold text-gray-900">{stats.closedTickets}</div>
+            )}
             <div className="flex items-center gap-1 mt-2 text-sm">
               <TrendingUp className="w-4 h-4 text-green-600" />
-              <span className="text-green-600 font-medium">{weeklySummary.resolved} resolved</span>
-              <span className="text-gray-500">this week</span>
+              <span className="text-green-600 font-medium">Live</span>
+              <span className="text-gray-500">from API</span>
             </div>
           </CardContent>
         </Card>
@@ -144,11 +310,15 @@ export function Dashboard() {
             <ThumbsUp className="w-5 h-5 text-blue-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-gray-900">{stats.customerSatisfactionPercent}%</div>
+            {isStatsLoading ? (
+              <Skeleton className="h-9 w-24" />
+            ) : (
+              <div className="text-3xl font-bold text-gray-900">{`${stats.customerSatisfaction}%`}</div>
+            )}
             <div className="flex items-center gap-1 mt-2 text-sm">
               <TrendingUp className="w-4 h-4 text-green-600" />
-              <span className="text-green-600 font-medium">{kpi.customerSatisfaction}/5</span>
-              <span className="text-gray-500">rating score</span>
+              <span className="text-green-600 font-medium">Live</span>
+              <span className="text-gray-500">from API</span>
             </div>
           </CardContent>
         </Card>
@@ -159,11 +329,15 @@ export function Dashboard() {
             <TrendingDown className="w-5 h-5 text-purple-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-gray-900">{stats.avgResponseTime}</div>
+            {isStatsLoading ? (
+              <Skeleton className="h-9 w-28" />
+            ) : (
+              <div className="text-3xl font-bold text-gray-900">{stats.avgResponseTime}</div>
+            )}
             <div className="flex items-center gap-1 mt-2 text-sm">
               <TrendingDown className="w-4 h-4 text-green-600" />
-              <span className="text-green-600 font-medium">{kpi.avgResolutionTimeHours} hrs</span>
-              <span className="text-gray-500">avg resolution</span>
+              <span className="text-green-600 font-medium">Live</span>
+              <span className="text-gray-500">from API</span>
             </div>
           </CardContent>
         </Card>
@@ -269,6 +443,21 @@ export function Dashboard() {
           <CardTitle>Recent Tickets</CardTitle>
         </CardHeader>
         <CardContent>
+          {isTicketsLoading && (
+            <div className="space-y-4">
+              {[1, 2, 3, 4, 5].map((item) => (
+                <div key={item} className="p-4 bg-gray-50 rounded-lg space-y-2">
+                  <Skeleton className="h-4 w-32" />
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-48" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!isTicketsLoading && recentTickets.length === 0 && (
+            <p className="text-sm text-gray-500">No recent tickets found.</p>
+          )}
           <div className="space-y-4">
             {recentTickets.map((ticket) => (
               <div
@@ -278,7 +467,7 @@ export function Dashboard() {
                 <div className="flex items-center gap-4 flex-1">
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="font-semibold text-gray-900">{ticket.id}</span>
+                      <span className="font-semibold text-gray-900">{ticket.ticketNumber}</span>
                       <Badge
                         variant={
                           ticket.priority === "urgent"
@@ -297,7 +486,7 @@ export function Dashboard() {
                 </div>
                 <div className="flex items-center gap-4">
                   <span className="text-sm text-gray-500">{ticket.time}</span>
-                  <Badge variant={ticket.status === "open" ? "outline" : "secondary"}>
+                  <Badge variant={ticket.status.toLowerCase() === "open" ? "outline" : "secondary"}>
                     {ticket.status}
                   </Badge>
                 </div>
