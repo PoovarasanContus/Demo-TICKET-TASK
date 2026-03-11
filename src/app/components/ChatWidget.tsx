@@ -3,7 +3,7 @@ import { useEffect } from "react";
 const IFRAME_SDK_SCRIPTS = [
   "https://unpkg.com/react@18/umd/react.production.min.js",
   "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js",
-  "https://contus-rag.s3.ap-south-1.amazonaws.com/Rag_bot/knowledge/local_uploads/chatbot_sdk.js?key=GY4WCOJSHE3DMM3DHAYDSYRRME4TAMTCGBSTCOA=&apiUrl=https://ragqa-chat.contus.us/rag-api",
+  "https://contus-rag.s3.ap-south-1.amazonaws.com/Rag_bot/knowledge/local_uploads/demo/chatbot_sdk.js?key=GY4WCOJSHE3DMM3DHAYDSYRRME4TAMTCGBSTCOA=&apiUrl=https://ragqa-chat.contus.us/rag-api"
 ];
 
 export function ChatWidget() {
@@ -20,8 +20,10 @@ export function ChatWidget() {
     iframe.style.position = "fixed";
     iframe.style.bottom = "16px";
     iframe.style.right = "16px";
-    iframe.style.width = "420px";
-    iframe.style.height = "720px";
+    iframe.style.width = "50%";
+    iframe.style.minWidth = "600px";
+    iframe.style.maxWidth = "50%";
+    iframe.style.height = "85%";
     iframe.style.border = "0";
     iframe.style.background = "transparent";
     iframe.style.zIndex = "9999";
